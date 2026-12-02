@@ -1,0 +1,10 @@
+# pnpm 10 blocks dependency build scripts by default.
+# Only these packages are allowed to run install scripts.
+onlyBuiltDependencies:
+  - "@prisma/engines"
+  - esbuild
+  - prisma
+
+ignoredBuiltDependencies:
+  - sharp
+  - unrs-resolver
