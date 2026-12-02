@@ -12,6 +12,29 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["tests/**/*.test.ts"],
+    setupFiles: ["tests/setup/next-request-scope.ts"],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "unit",
+          include: ["tests/unit/**/*.test.ts"],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "integration",
+          include: ["tests/integration/**/*.test.ts"],
+          // Real PostgreSQL database from DATABASE_URL_TEST (must end in _test).
+          globalSetup: ["tests/integration/global-setup.ts"],
+          setupFiles: ["tests/setup/next-request-scope.ts", "tests/integration/setup-env.ts"],
+          // Files share one database: run them one at a time.
+          fileParallelism: false,
+          testTimeout: 30_000,
+          hookTimeout: 60_000,
+        },
+      },
+    ],
   },
 });

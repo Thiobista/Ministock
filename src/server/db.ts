@@ -1,22 +1,27 @@
 import "server-only";
-import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "@/generated/prisma/client";
+import type { PrismaClient } from "@/generated/prisma/client";
 import { getEnv } from "@/lib/env";
+import { createPrismaClient } from "@/server/prisma-client";
+
+export type Db = PrismaClient;
 
 /**
- * Single PrismaClient per process. In development, Next.js hot reload
- * re-evaluates modules, so the instance is kept on globalThis to avoid
- * exhausting Postgres connections.
+ * Lazily created, process-wide PrismaClient.
+ *
+ * - Importing this module has no side effects: no env validation, no client,
+ *   no connection. `next build` can therefore import routes without secrets.
+ * - The first `getDb()` call validates runtime configuration (throws a
+ *   descriptive error naming invalid variables) and creates the client.
+ *   PrismaClient itself connects on the first query.
+ * - The instance is kept on globalThis so Next.js dev hot reload (which
+ *   re-evaluates modules) reuses it instead of opening new connection pools.
+ *   In production this is simply a per-process singleton.
  */
-const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
+const globalForPrisma = globalThis as typeof globalThis & {
+  __ministockPrisma?: PrismaClient;
+};
 
-function createPrismaClient(): PrismaClient {
-  const adapter = new PrismaPg({ connectionString: getEnv().DATABASE_URL });
-  return new PrismaClient({ adapter });
-}
-
-export const prisma: PrismaClient = globalForPrisma.prisma ?? createPrismaClient();
-
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
+export function getDb(): Db {
+  globalForPrisma.__ministockPrisma ??= createPrismaClient(getEnv().DATABASE_URL);
+  return globalForPrisma.__ministockPrisma;
 }

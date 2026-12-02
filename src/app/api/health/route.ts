@@ -1,18 +1,23 @@
 import { connection } from "next/server";
-import { prisma } from "@/server/db";
+import { getDb } from "@/server/db";
+import { apiRoute } from "@/server/http/api-route";
+import { jsonData, jsonError } from "@/server/http/responses";
+import { logSafeError } from "@/server/log";
 
 /**
- * Liveness + database connectivity check. Public on purpose (used by
- * uptime checks); returns no configuration or data.
+ * Liveness + database connectivity check. Public on purpose (uptime checks).
+ * 200 {"data":{"status":"ok","database":"up"}} when a query succeeds,
+ * 503 otherwise. The response never contains configuration or error details;
+ * the server log gets only the error name and code.
  */
-export async function GET() {
-  await connection(); // always evaluate at request time, never prerender
+export const GET = apiRoute({ auth: "public" }, async () => {
+  await connection(); // evaluate at request time, never prerender
 
   try {
-    await prisma.$queryRaw`SELECT 1`;
-    return Response.json({ status: "ok", database: "up" });
+    await getDb().$queryRaw`SELECT 1`;
+    return jsonData({ status: "ok", database: "up" });
   } catch (error) {
-    console.error("[health] database check failed", error);
-    return Response.json({ status: "error", database: "down" }, { status: 503 });
+    logSafeError("health", error);
+    return jsonError(503, "DATABASE_UNAVAILABLE", "Database is unavailable.");
   }
-}
+});

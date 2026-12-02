@@ -2,11 +2,14 @@ import "server-only";
 import { z } from "zod";
 
 /**
- * Server-side environment, validated once and cached.
+ * Server-side runtime configuration, validated on first use and cached.
  *
- * Parsed lazily (on first use) instead of at import time, so `next build`
- * and tooling don't crash on modules that never touch a given variable.
- * Error messages list variable NAMES only, never values.
+ * Validation runs lazily (when a request first needs configuration, e.g. when
+ * the database client is created) rather than at import time, so `next build`
+ * can import route modules without runtime secrets. Missing or invalid values
+ * still fail loudly at the first real use.
+ *
+ * Error messages list variable NAMES and rules only, never values.
  */
 
 /** Optional string: blank values in .env files are treated as unset. */
@@ -23,8 +26,21 @@ export const serverEnvSchema = z.object({
     .string()
     .regex(/^postgres(ql)?:\/\//, "must be a postgresql:// connection string"),
 
-  /** Signs admin session cookies. Generate with: openssl rand -base64 48 */
-  SESSION_SECRET: z.string().min(32, "must be at least 32 characters"),
+  /**
+   * Public origin of the application (scheme + host + optional port), e.g.
+   * https://ministock.example.com. Unsafe requests (POST/PUT/PATCH/DELETE)
+   * must carry exactly this Origin; the incoming Host header is not trusted.
+   */
+  APP_URL: z
+    .url({ protocol: /^https?$/, error: "must be an http(s) URL such as http://localhost:3000" })
+    .transform((value) => new URL(value).origin),
+
+  /**
+   * Number of trusted reverse proxies in front of the app that append to
+   * X-Forwarded-For. 0 = ignore forwarding headers entirely (client IP unknown,
+   * per-IP login throttling disabled). Vercel: 1.
+   */
+  TRUSTED_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
 
   /** Bearer token the external scheduler sends to /api/cron/*. */
   CRON_SECRET: z.string().min(16, "must be at least 16 characters"),

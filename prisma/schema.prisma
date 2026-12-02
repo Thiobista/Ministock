@@ -1,7 +1,7 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
+// MiniStock database schema.
+// Tables are introduced phase by phase; each phase adds its own migration.
+// Database-level CHECK constraints that Prisma cannot express live in the
+// migration SQL files (see comments marked "CHECK").
 
 generator client {
   provider = "prisma-client"
@@ -10,4 +10,75 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// ─── Authentication ────────────────────────────────────────────────────────
+
+/// The single administrator. Created only by the seed; there is no registration.
+model User {
+  id           String   @id @default(cuid())
+  /// Always stored trimmed + lowercase (CHECK enforced in the database).
+  email        String   @unique @db.VarChar(254)
+  /// Argon2id PHC string. Never logged, never returned by the API.
+  passwordHash String
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  sessions Session[]
+}
+
+/// Database-backed session. Only the SHA-256 hash of the cookie token is stored.
+model Session {
+  id        String   @id @default(cuid())
+  /// Lowercase hex SHA-256 of the random session token (CHECK enforced).
+  tokenHash String   @unique @db.Char(64)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  userAgent String?  @db.VarChar(512)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// Every credential check (success or failure), used for throttling and audit.
+/// Requests rejected by the throttle itself are not recorded.
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  /// Client IP from a trusted proxy hop; null when the IP is not known.
+  ip        String?  @db.VarChar(45)
+  /// Normalized (trimmed, lowercase) email that was submitted.
+  email     String   @db.VarChar(254)
+  success   Boolean
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([email, createdAt])
+  @@index([ip, createdAt])
+  @@index([createdAt])
+}
+
+// ─── Configuration ─────────────────────────────────────────────────────────
+
+/// Singleton row (id = 1, CHECK enforced) holding business and report settings.
+model Setting {
+  id              Int      @id @default(1)
+  businessName    String   @default("MiniStock") @db.VarChar(120)
+  reportEnabled   Boolean  @default(true)
+  /// Daily report send time, "HH:mm" in Africa/Addis_Ababa (CHECK enforced).
+  reportTime      String   @default("08:00") @db.Char(5)
+  /// WhatsApp recipient (E.164 digits, no '+'); overrides WHATSAPP_RECIPIENT_NUMBER.
+  recipientNumber String?  @db.VarChar(15)
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+}
+
+// ─── Expenses (reference data; Expense itself arrives in its own phase) ────
+
+model ExpenseCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique @db.VarChar(60)
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 }

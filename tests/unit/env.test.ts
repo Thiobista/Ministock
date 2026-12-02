@@ -3,7 +3,7 @@ import { parseServerEnv } from "@/lib/env";
 
 const valid = {
   DATABASE_URL: "postgresql://ministock:pw@localhost:5432/ministock",
-  SESSION_SECRET: "x".repeat(32),
+  APP_URL: "http://localhost:3000",
   CRON_SECRET: "y".repeat(16),
 };
 
@@ -12,6 +12,25 @@ describe("parseServerEnv", () => {
     const env = parseServerEnv(valid);
     expect(env.DATABASE_URL).toBe(valid.DATABASE_URL);
     expect(env.WHATSAPP_ACCESS_TOKEN).toBeUndefined();
+    expect(env.TRUSTED_PROXY_HOPS).toBe(0);
+  });
+
+  it("normalizes APP_URL to a bare origin", () => {
+    expect(parseServerEnv({ ...valid, APP_URL: "https://shop.example.com/some/path?x=1" }).APP_URL).toBe(
+      "https://shop.example.com",
+    );
+    expect(parseServerEnv({ ...valid, APP_URL: "http://localhost:3000/" }).APP_URL).toBe("http://localhost:3000");
+  });
+
+  it("rejects a non-http APP_URL", () => {
+    expect(() => parseServerEnv({ ...valid, APP_URL: "javascript:alert(1)" })).toThrow(/APP_URL/);
+    expect(() => parseServerEnv({ ...valid, APP_URL: "not a url" })).toThrow(/APP_URL/);
+  });
+
+  it("coerces and bounds TRUSTED_PROXY_HOPS", () => {
+    expect(parseServerEnv({ ...valid, TRUSTED_PROXY_HOPS: "1" }).TRUSTED_PROXY_HOPS).toBe(1);
+    expect(() => parseServerEnv({ ...valid, TRUSTED_PROXY_HOPS: "-1" })).toThrow(/TRUSTED_PROXY_HOPS/);
+    expect(() => parseServerEnv({ ...valid, TRUSTED_PROXY_HOPS: "1.5" })).toThrow(/TRUSTED_PROXY_HOPS/);
   });
 
   it("treats blank optional values as unset", () => {
@@ -21,11 +40,7 @@ describe("parseServerEnv", () => {
   });
 
   it("rejects missing required variables and names them", () => {
-    expect(() => parseServerEnv({})).toThrow(/DATABASE_URL[\s\S]*SESSION_SECRET[\s\S]*CRON_SECRET/);
-  });
-
-  it("rejects a short session secret", () => {
-    expect(() => parseServerEnv({ ...valid, SESSION_SECRET: "short" })).toThrow(/SESSION_SECRET/);
+    expect(() => parseServerEnv({})).toThrow(/DATABASE_URL[\s\S]*APP_URL[\s\S]*CRON_SECRET/);
   });
 
   it("rejects a recipient number with '+' or formatting", () => {
