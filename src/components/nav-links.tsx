@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Dashboard" },
   { href: "/sales", label: "Sales" },
   { href: "/purchases", label: "Purchases" },
+  { href: "/expenses", label: "Expenses" },
   { href: "/products", label: "Products" },
   { href: "/categories", label: "Categories" },
   { href: "/suppliers", label: "Suppliers" },

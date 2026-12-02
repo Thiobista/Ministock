@@ -1,9 +1,10 @@
 /**
- * Purchases and sales are numbered by the database (autoincrement); the
- * human reference is derived from the number: PUR-000042, SAL-000107.
+ * Purchases, sales and expenses are numbered by the database (autoincrement); the
+ * human reference is derived from the number: PUR-000042, SAL-000107, EXP-000003.
  */
 export const PURCHASE_PREFIX = "PUR";
 export const SALE_PREFIX = "SAL";
+export const EXPENSE_PREFIX = "EXP";
 
 export function formatReference(prefix: string, number: number): string {
   return `${prefix}-${String(number).padStart(6, "0")}`;

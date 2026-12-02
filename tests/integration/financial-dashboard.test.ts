@@ -33,12 +33,28 @@ async function financial(): Promise<FinancialResponse> {
   return res.body.data;
 }
 
-const ZERO = { salesCount: 0, revenue: "0.00", cogs: "0.00", grossProfit: "0.00", purchasesCount: 0, purchasesTotal: "0.00" };
+const ZERO = {
+  salesCount: 0,
+  revenue: "0.00",
+  cogs: "0.00",
+  grossProfit: "0.00",
+  expensesCount: 0,
+  expensesTotal: "0.00",
+  netProfit: "0.00",
+  purchasesCount: 0,
+  purchasesTotal: "0.00",
+};
 
 describe("financial dashboard", () => {
   it("is all zeros with empty recent lists when there are no transactions", async () => {
     const data = await financial();
-    expect(data.metrics).toEqual({ businessDate: businessToday(), today: ZERO, allTime: ZERO });
+    expect(data.metrics).toEqual({
+      businessDate: businessToday(),
+      monthStart: `${businessToday().slice(0, 7)}-01`,
+      today: ZERO,
+      thisMonth: ZERO,
+      allTime: ZERO,
+    });
     expect(data.recentSales).toEqual([]);
     expect(data.recentPurchases).toEqual([]);
   });
@@ -57,6 +73,9 @@ describe("financial dashboard", () => {
       revenue: "300.00",
       cogs: "220.00",
       grossProfit: "80.00",
+      expensesCount: 0,
+      expensesTotal: "0.00",
+      netProfit: "80.00",
       purchasesCount: 1,
       purchasesTotal: "1100.00",
     });
@@ -71,7 +90,17 @@ describe("financial dashboard", () => {
     await f.postPurchase({ purchaseDate: businessToday(), items: [{ productId: p.id, quantity: 1, unitCost: "0.10" }] });
 
     const { metrics } = await financial();
-    expect(metrics.today).toEqual({ salesCount: 1, revenue: "20.00", cogs: "8.00", grossProfit: "12.00", purchasesCount: 1, purchasesTotal: "0.10" });
+    expect(metrics.today).toEqual({
+      salesCount: 1,
+      revenue: "20.00",
+      cogs: "8.00",
+      grossProfit: "12.00",
+      expensesCount: 0,
+      expensesTotal: "0.00",
+      netProfit: "12.00",
+      purchasesCount: 1,
+      purchasesTotal: "0.10",
+    });
     expect(metrics.allTime).toMatchObject({ salesCount: 2, revenue: "70.00", cogs: "28.00", grossProfit: "42.00" });
   });
 

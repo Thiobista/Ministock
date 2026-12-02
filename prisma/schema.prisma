@@ -24,10 +24,14 @@ model User {
   createdAt    DateTime @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @db.Timestamptz(3)
 
-  sessions       Session[]
-  stockMovements StockMovement[]
-  purchases      Purchase[]
-  sales          Sale[]
+  sessions         Session[]
+  stockMovements   StockMovement[]
+  purchases        Purchase[]
+  sales            Sale[]
+  expensesCreated  Expense[]         @relation("ExpenseCreatedBy")
+  expensesUpdated  Expense[]         @relation("ExpenseUpdatedBy")
+  expensesVoided   Expense[]         @relation("ExpenseVoidedBy")
+  expenseRevisions ExpenseRevision[]
 }
 
 /// Database-backed session. Only the SHA-256 hash of the cookie token is stored.
@@ -294,12 +298,84 @@ model SaleItem {
   @@index([productId])
 }
 
-// ─── Expenses (reference data; Expense itself arrives in its own phase) ────
+// ─── Expenses ──────────────────────────────────────────────────────────────
+//
+// Operating expenses (rent, salaries, …). They reduce NET profit only; stock
+// purchases are not expenses. Integrity rules enforced in the database (see
+// migration expenses):
+//   * amount > 0 (Decimal(12,2)); description non-blank
+//   * voidedAt/voidReason/voidedById are set together, once
+//   * expenses are never deleted; a voided expense can no longer change;
+//     number/createdAt/createdById/clientRequestId never change (trigger)
+//   * ExpenseRevision rows are append-only (trigger)
 
+/// Seeded with Rent, Electricity, Water, Salary, Transport, Maintenance, Other.
 model ExpenseCategory {
   id        String   @id @default(cuid())
   name      String   @unique @db.VarChar(60)
   isDefault Boolean  @default(false)
+  /// Archived categories stay on existing expenses but cannot be chosen for new ones.
+  isActive  Boolean  @default(true)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  expenses  Expense[]
+  revisions ExpenseRevision[]
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  MOBILE_MONEY
+  OTHER
+}
+
+model Expense {
+  id              String          @id @default(cuid())
+  /// Human reference number, displayed as EXP-000001.
+  number          Int             @unique @default(autoincrement())
+  categoryId      String
+  category        ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  amount          Decimal         @db.Decimal(12, 2)
+  description     String          @db.VarChar(500)
+  /// Business date (Africa/Addis_Ababa) the expense was incurred.
+  expenseDate     DateTime        @db.Date
+  paymentMethod   PaymentMethod
+  /// Client-generated idempotency key: a retried submission is recorded once.
+  clientRequestId String          @unique @db.Uuid
+  createdById     String?
+  createdBy       User?           @relation("ExpenseCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedById     String?
+  updatedBy       User?           @relation("ExpenseUpdatedBy", fields: [updatedById], references: [id], onDelete: Restrict)
+  /// Set when voided. Voided expenses are kept but excluded from all totals.
+  voidedAt        DateTime?       @db.Timestamptz(3)
+  voidReason      String?         @db.VarChar(500)
+  voidedById      String?
+  voidedBy        User?           @relation("ExpenseVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+  createdAt       DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(3)
+
+  revisions ExpenseRevision[]
+
+  @@index([expenseDate, number])
+  @@index([categoryId, expenseDate])
+  @@index([voidedAt, expenseDate])
+}
+
+/// The values an expense had BEFORE an edit (append-only change history).
+model ExpenseRevision {
+  id            String          @id @default(cuid())
+  expenseId     String
+  expense       Expense         @relation(fields: [expenseId], references: [id], onDelete: Restrict)
+  categoryId    String
+  category      ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  amount        Decimal         @db.Decimal(12, 2)
+  description   String          @db.VarChar(500)
+  expenseDate   DateTime        @db.Date
+  paymentMethod PaymentMethod
+  changedById   String?
+  changedBy     User?           @relation(fields: [changedById], references: [id], onDelete: Restrict)
+  changedAt     DateTime        @default(now()) @db.Timestamptz(3)
+
+  @@index([expenseId, changedAt])
 }

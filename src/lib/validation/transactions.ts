@@ -84,7 +84,8 @@ export const saleCreateSchema = z.strictObject({
 
 // ─── History lists ───────────────────────────────────────────────────────────
 
-const dateFilter = z
+/** Optional "YYYY-MM-DD" list filter; malformed values are ignored. */
+export const isoDateFilter = z
   .string()
   .trim()
   .refine(isValidIsoDate)
@@ -97,8 +98,8 @@ export type TransactionSort = (typeof TRANSACTION_SORTS)[number];
 export const saleListQuerySchema = z.object({
   /** Reference search: "SAL-000012", "12", … */
   q: searchSchema,
-  from: dateFilter,
-  to: dateFilter,
+  from: isoDateFilter,
+  to: isoDateFilter,
   sort: z.enum(TRANSACTION_SORTS).catch("newest").default("newest"),
   ...paginationShape,
 });

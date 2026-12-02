@@ -6,27 +6,30 @@ import { button, card, table } from "@/components/ui/styles";
 import { formatBusinessDate } from "@/lib/dates";
 import { formatAmount, formatMoney, formatQuantity } from "@/lib/money";
 import { requireAdmin } from "@/server/auth/current-admin";
+import { getRecentExpenses } from "@/server/expenses/expenses";
 import { getInventoryMetrics, getLowStockProducts, getRecentMovements } from "@/server/inventory/dashboard";
 import { getSettings } from "@/server/settings";
 import { type FinancialTotals, getFinancialMetrics, getRecentPurchases, getRecentSales } from "@/server/transactions/financials";
+import { paymentMethodLabel } from "./expenses/expense-badges";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
 /**
  * Dashboard: live figures from the database only, no placeholder numbers.
  * Sales figures use the historical price/cost snapshots recorded on each sale.
- * Purchases are shown as inventory acquisitions and are not subtracted from
- * gross profit. Expenses (and net profit) arrive with the expenses module.
+ * Net profit = gross profit − operating expenses (voided expenses excluded).
+ * Purchases are shown as inventory acquisitions and are never subtracted from profit.
  */
 export default async function DashboardPage() {
   await requireAdmin();
-  const [metrics, financials, lowStock, recentMovements, recentSales, recentPurchases, settings] = await Promise.all([
+  const [metrics, financials, lowStock, recentMovements, recentSales, recentPurchases, recentExpenses, settings] = await Promise.all([
     getInventoryMetrics(),
     getFinancialMetrics(),
     getLowStockProducts(8),
     getRecentMovements(8),
     getRecentSales(5),
     getRecentPurchases(5),
+    getRecentExpenses(5),
     getSettings(),
   ]);
 
@@ -35,29 +38,34 @@ export default async function DashboardPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">{settings?.businessName ?? "MiniStock"}</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Sales, purchases and inventory overview. Amounts in ETB. Today is {formatBusinessDate(financials.businessDate)} (Addis Ababa).
+          Sales, expenses, purchases and inventory overview. Amounts in ETB. Today is {formatBusinessDate(financials.businessDate)} (Addis Ababa).
         </p>
       </div>
 
       <section aria-labelledby="sales-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="sales-heading" className="text-lg font-semibold">
-            Sales &amp; purchases
+            Profit
           </h2>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Link href="/sales/new" className={button.primary}>
               New sale
             </Link>
             <Link href="/purchases/new" className={button.secondary}>
               New purchase
             </Link>
+            <Link href="/expenses/new" className={button.secondary}>
+              New expense
+            </Link>
           </div>
         </div>
         <FinancialRow title="Today" totals={financials.today} />
+        <FinancialRow title={`This month (since ${formatBusinessDate(financials.monthStart)})`} totals={financials.thisMonth} />
         <FinancialRow title="All time" totals={financials.allTime} />
         <p className="text-xs text-slate-500">
-          Gross profit = revenue − cost of goods sold (unit cost recorded at the time of each sale). Purchases add to
-          inventory and are not subtracted from profit. Operating expenses are not recorded yet.
+          Gross profit = revenue − cost of goods sold (unit cost recorded at the time of each sale). Net profit = gross
+          profit − operating expenses (voided expenses excluded). Purchases add to inventory and are never subtracted from
+          profit.
         </p>
       </section>
 
@@ -179,6 +187,53 @@ export default async function DashboardPage() {
         </section>
       </div>
 
+      <section aria-labelledby="recent-expenses-heading" className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 id="recent-expenses-heading" className="text-lg font-semibold">
+            Recent expenses
+          </h2>
+          <Link href="/expenses" className={button.link}>
+            View all
+          </Link>
+        </div>
+        {recentExpenses.length === 0 ? (
+          <EmptyState title="No expenses yet">
+            <Link href="/expenses/new" className="underline">
+              Record an expense
+            </Link>
+          </EmptyState>
+        ) : (
+          <div className={table.wrapper}>
+            <table className={table.table}>
+              <thead className="bg-slate-50">
+                <tr>
+                  <th scope="col" className={table.th}>Date</th>
+                  <th scope="col" className={table.th}>Description</th>
+                  <th scope="col" className={table.th}>Category</th>
+                  <th scope="col" className={table.th}>Payment</th>
+                  <th scope="col" className={table.thRight}>Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {recentExpenses.map((e) => (
+                  <tr key={e.id}>
+                    <td className={`${table.td} whitespace-nowrap`}>{formatBusinessDate(e.expenseDate)}</td>
+                    <td className={`${table.td} max-w-xs`}>
+                      <Link href={`/expenses/${e.id}`} className="font-medium text-slate-900 hover:underline">
+                        {e.description}
+                      </Link>
+                    </td>
+                    <td className={table.td}>{e.categoryName}</td>
+                    <td className={`${table.td} whitespace-nowrap`}>{paymentMethodLabel(e.paymentMethod)}</td>
+                    <td className={`${table.tdRight} font-medium text-slate-900`}>{formatAmount(e.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       <div className="grid gap-8 lg:grid-cols-2">
         <section aria-labelledby="low-stock-heading" className="space-y-3">
           <div className="flex items-center justify-between">
@@ -262,21 +317,17 @@ export default async function DashboardPage() {
 }
 
 function FinancialRow({ title, totals }: { title: string; totals: FinancialTotals }) {
-  const negative = totals.grossProfit.startsWith("-");
+  const plural = (n: number, word: string) => `${formatQuantity(n)} ${word}${n === 1 ? "" : "s"}`;
   return (
     <div className="space-y-2">
       <h3 className="text-sm font-medium text-slate-500">{title}</h3>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <Metric label="Sales revenue" value={formatMoney(totals.revenue)} />
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <Metric label="Sales revenue" value={formatMoney(totals.revenue)} hint={plural(totals.salesCount, "sale")} href="/sales" />
         <Metric label="Cost of goods sold" value={formatMoney(totals.cogs)} />
-        <Metric label="Gross profit" value={formatMoney(totals.grossProfit)} warn={negative} />
-        <Metric label="Number of sales" value={formatQuantity(totals.salesCount)} href="/sales" />
-        <Metric
-          label="Purchases"
-          value={formatMoney(totals.purchasesTotal)}
-          hint={`${formatQuantity(totals.purchasesCount)} purchase${totals.purchasesCount === 1 ? "" : "s"}`}
-          href="/purchases"
-        />
+        <Metric label="Gross profit" value={formatMoney(totals.grossProfit)} warn={totals.grossProfit.startsWith("-")} />
+        <Metric label="Expenses" value={formatMoney(totals.expensesTotal)} hint={plural(totals.expensesCount, "expense")} href="/expenses" />
+        <Metric label="Net profit" value={formatMoney(totals.netProfit)} hint="Gross profit − expenses" warn={totals.netProfit.startsWith("-")} />
+        <Metric label="Purchases" value={formatMoney(totals.purchasesTotal)} hint={plural(totals.purchasesCount, "purchase")} href="/purchases" />
       </div>
     </div>
   );

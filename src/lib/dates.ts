@@ -57,3 +57,8 @@ const calendarDateFormatter = new Intl.DateTimeFormat("en-GB", {
 export function formatBusinessDate(isoDate: string): string {
   return isValidIsoDate(isoDate) ? calendarDateFormatter.format(new Date(`${isoDate}T00:00:00Z`)) : isoDate;
 }
+
+/** First day of the business month containing `isoDate`: "2026-12-17" → "2026-12-01". */
+export function businessMonthStart(isoDate: string): string {
+  return `${isoDate.slice(0, 7)}-01`;
+}

@@ -5,10 +5,10 @@ sales, expenses, a financial dashboard and a daily WhatsApp report sent through
 the Meta WhatsApp Cloud API.
 
 > **Status:** authentication, the inventory foundation (categories, suppliers,
-> products, opening stock, stock adjustments, stock movement history) and
-> purchases & sales (with revenue, COGS and gross profit on the dashboard) are
-> complete. Expenses, financial reports and WhatsApp reporting are implemented in
-> later phases.
+> products, opening stock, stock adjustments, stock movement history), purchases &
+> sales, and expenses (with revenue, COGS, gross profit, expenses and net profit on
+> the dashboard) are complete. Financial reports and WhatsApp reporting are
+> implemented in later phases.
 
 ## Stack
 
@@ -112,6 +112,7 @@ Migrations so far:
 | `…_auth_and_settings` | User, Session, LoginAttempt, Setting, ExpenseCategory |
 | `…_inventory_foundation` | Category, Supplier, Product, StockMovement (+ CHECK constraints, case-insensitive unique indexes, append-only trigger on StockMovement) |
 | `…_purchases_and_sales` | Purchase, PurchaseItem, Sale, SaleItem; `StockMovement.purchaseId` / `saleId` (+ CHECK constraints, immutability triggers, deferred completeness triggers; see [Purchases & sales](#purchases--sales)) |
+| `…_expenses` | Expense, ExpenseRevision, `PaymentMethod` enum; `ExpenseCategory.isActive` (default `true`, existing categories stay active) (+ CHECK constraints, no-delete/void guard trigger; see [Expenses](#expenses)) |
 
 Updating an existing database: pull the code, then `pnpm db:migrate` (development)
 or `pnpm db:deploy` (production). Migrations are additive; existing data is kept.
@@ -168,7 +169,7 @@ revokes the session on the server.
 
 | Page | What you can do |
 | --- | --- |
-| **Dashboard** `/` | Sales revenue, cost of goods sold, gross profit, number of sales and purchase totals (today and all time), recent sales and purchases, inventory value at cost, units in stock, low/out-of-stock counts, active products/categories/suppliers, low-stock list, recent stock movements. Expenses and net profit are not shown until that module exists. |
+| **Dashboard** `/` | Sales revenue, cost of goods sold, gross profit, expenses, net profit, number of sales and purchase totals (today, this month and all time), recent sales, purchases and expenses, inventory value at cost, units in stock, low/out-of-stock counts, active products/categories/suppliers, low-stock list, recent stock movements. |
 | **Products** `/products` | Search by name or SKU; filter by category, stock level (low / out / above minimum) and status; sort; create products with opening stock; low-stock rows highlighted. |
 | **Product details** `/products/:id` | Prices, quantity, minimum stock, stock status, full stock movement history; edit details, adjust stock, archive/reactivate. |
 | **Categories** `/categories` | Create, edit, archive/reactivate; delete only categories never used by a product. |
@@ -343,13 +344,16 @@ integer-cent `BigInt` arithmetic; the server recomputes everything).
 | Revenue | Σ sale item line totals (`quantity × unit price snapshot`) |
 | Cost of goods sold (COGS) | Σ sale item cost totals (`quantity × unit cost snapshot`) |
 | Gross profit | Revenue − COGS (can be negative) |
+| Operating expenses | Σ expense amounts, **voided expenses excluded** (see [Expenses](#expenses)) |
+| Net profit | Gross profit − operating expenses |
 | Purchase total | Σ purchase item line totals |
 | Inventory value | Σ current quantity × current cost price (active products) |
 
 Purchases are **inventory acquisitions, not expenses**: they are reported separately
-and never subtracted from gross profit. The dashboard shows each figure for **today**
-(the current Addis Ababa business date, matched against the transaction date) and
-**all time**.
+and never subtracted from gross or net profit (their cost reaches profit through COGS
+when the goods are sold). The dashboard shows each figure for **today** (the current
+Addis Ababa business date, matched against the transaction date), **this month** (the
+first of the current business month up to today) and **all time**.
 
 Worked example: a product costs 100, sells for 150 and has 20 units. A purchase of
 10 units at 110 → 30 units, current cost 110. A sale of 2 units records unit price
@@ -406,6 +410,88 @@ Line-specific errors use field keys such as `items.2.quantity` (index in the req
   customer management.
 - Forms list up to 1,000 active products.
 
+## Expenses
+
+Operating costs of running the business (rent, salaries, utilities, …). They reduce
+**net profit**. Stock bought for resale is **not** an expense: record it as a purchase.
+
+### Pages
+
+| Page | What you can do |
+| --- | --- |
+| **Expenses** `/expenses` | History with date, description, category, payment method, amount, status and actions. Search by description (or `EXP-000012`), filter by category, date range and status (all / recorded / voided), sort by date or amount, pagination, clear filters. A summary shows the **total for the selected filters/period**, voided expenses excluded. |
+| **New expense** `/expenses/new` | Category, amount (ETB), description, expense date (defaults to today in Addis Ababa), payment method. |
+| **Expense details** `/expenses/:id` | All fields, who recorded/changed it, void information, and the **change history** (values before each edit). Edit and Void buttons while the expense is not voided. |
+| **Edit expense** `/expenses/:id/edit` | Change category, amount, description, date or payment method. Voided expenses cannot be edited. |
+| **Expense categories** `/expenses/categories` | Archive / reactivate categories, with usage counts. |
+
+### Categories and payment methods
+
+Categories are the `ExpenseCategory` rows created by `pnpm db:seed`: **Rent, Electricity,
+Water, Salary, Transport, Maintenance, Other**. A category is never deleted. Archiving it
+keeps it on existing expenses (and in all totals) but removes it from the choices for new
+expenses; an existing expense may keep an archived category when edited, but cannot be
+switched to one.
+
+Payment methods: **Cash**, **Bank transfer**, **Mobile money**, **Other**.
+
+### Rules
+
+- Amount: ETB, greater than zero, at most 2 decimal places, up to 9,999,999,999.99
+  (`Decimal(12,2)`). Amounts are exact decimal strings end to end; JavaScript
+  floating-point is never used. Zero/negative amounts are rejected by the API and by a
+  database CHECK constraint.
+- Description is required (max 500 characters). The expense date is a business date
+  (Addis Ababa), not in the future.
+- Only these fields are accepted; totals, profit or status sent by a client are rejected (422).
+- Every new expense carries a client-generated `clientRequestId`: a double click or a
+  retried request records the expense once (the retry returns it with `replayed: true`).
+- Recording an expense never changes products, stock or the stock ledger.
+
+### Editing and voiding
+
+- **Edit:** the previous values (category, amount, description, date, payment method)
+  are stored as an `ExpenseRevision` in the same transaction, together with who changed
+  it and when. The detail page shows this history. Revisions cannot be changed or deleted.
+- **Void** (instead of delete): requires a reason. The expense stays in the history with
+  `voidedAt`, `voidedBy` and `voidReason`, is shown as **Voided**, and is excluded from
+  every total (expense history total, dashboard expenses and net profit).
+- A voided expense cannot be edited, voided again (409 `EXPENSE_ALREADY_VOIDED`) or
+  restored. Two simultaneous void requests cannot both succeed.
+- The database enforces this too: expenses cannot be deleted, a voided expense cannot be
+  updated, identity fields (`number`, `createdAt`, `createdById`, `clientRequestId`)
+  never change, and void fields are always set together.
+
+### Expenses API (admin session required; unsafe methods require the trusted Origin)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET /api/expenses` | List: `q`, `categoryId`, `from`, `to` (YYYY-MM-DD, inclusive), `status=all\|recorded\|voided`, `sort=newest\|oldest\|amount_desc\|amount_asc`, `page`, `pageSize`. Also returns `periodTotal` / `periodCount` (not voided, all pages). |
+| `POST /api/expenses` | `{ categoryId, amount, description, expenseDate, paymentMethod, clientRequestId }` → 201 `{ expense, replayed: false }` or 200 `replayed: true`; 422 `VALIDATION_FAILED`, `CATEGORY_NOT_FOUND`, `CATEGORY_INACTIVE` |
+| `GET /api/expenses/:id` | Expense with its change history |
+| `PATCH /api/expenses/:id` | Any of `categoryId, amount, description, expenseDate, paymentMethod`; 409 `EXPENSE_VOIDED` |
+| `POST /api/expenses/:id/void` | `{ reason }`; 409 `EXPENSE_ALREADY_VOIDED` |
+| `GET /api/expense-categories` | Categories with status and usage count |
+| `PUT /api/expense-categories/:id/status` | `{ isActive }` |
+| `GET /api/dashboard/financial` | Now also `expensesTotal`, `expensesCount`, `netProfit`, and a `thisMonth` period |
+
+There is no `DELETE` endpoint for expenses.
+
+### Setup
+
+Apply the new migration (additive; existing data and categories are kept):
+
+```bash
+pnpm db:migrate      # development (or pnpm db:deploy in production)
+pnpm db:seed         # only needed if the expense categories are missing
+```
+
+### Limitations
+
+- Expenses are single-currency (ETB); there are no recurring expenses, attachments
+  (receipts) or approval workflow.
+- New categories cannot be created in the UI (the seven defaults cover the current needs).
+
 ## 10. Run tests
 
 ```bash
@@ -424,6 +510,10 @@ The purchase and sales suites (`tests/integration/purchases.test.ts`, `sales.tes
 `financial-dashboard.test.ts`) cover totals, snapshots, validation, idempotency,
 rollback of partially applied transactions, concurrent sales (no overselling),
 ledger reconciliation, database integrity triggers, authentication and CSRF.
+`tests/integration/expenses.test.ts` covers expense validation, archived categories,
+idempotency, edits with history, voiding (including concurrent voids), filters and
+period totals, net profit (voided expenses and purchases not subtracted), exact decimal
+sums, Addis Ababa day/month boundaries, authentication and CSRF.
 
 ## 11. Build for production
 
@@ -495,13 +585,14 @@ Production checklist:
 ```
 prisma/                 schema, migrations, seed CLI
 scripts/db/             local PostgreSQL bootstrap (psql + SCRAM verifier)
-src/app/                pages: (app)/ protected group (dashboard, sales, purchases, products,
-                        categories, suppliers), login/; api/ route handlers
+src/app/                pages: (app)/ protected group (dashboard, sales, purchases, expenses,
+                        products, categories, suppliers), login/; api/ route handlers
 src/components/         shared UI (ui/ primitives, movement table, status toggle, nav)
 src/lib/                shared code (env validation, dates, money formatting, Zod schemas)
 src/server/             server-only code: db client, auth, http helpers, seed,
                         inventory/ services (categories, suppliers, products, stock, dashboard),
-                        transactions/ services (purchases, sales, financials)
+                        transactions/ services (purchases, sales, financials),
+                        expenses/ services (expenses, expense categories)
 src/proxy.ts            navigation redirect for requests without a session cookie
 tests/unit/             no database required
 tests/integration/      real PostgreSQL (DATABASE_URL_TEST)
