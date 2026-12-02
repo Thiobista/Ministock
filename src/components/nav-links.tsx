@@ -6,6 +6,8 @@ import { usePathname } from "next/navigation";
 // Only modules that exist are listed; later phases add their own entries.
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard" },
+  { href: "/sales", label: "Sales" },
+  { href: "/purchases", label: "Purchases" },
   { href: "/products", label: "Products" },
   { href: "/categories", label: "Categories" },
   { href: "/suppliers", label: "Suppliers" },

@@ -4,10 +4,11 @@ Stock & financial management for a single-branch business: products, purchases,
 sales, expenses, a financial dashboard and a daily WhatsApp report sent through
 the Meta WhatsApp Cloud API.
 
-> **Status:** authentication and the inventory foundation (categories,
-> suppliers, products, opening stock, stock adjustments, stock movement history,
-> inventory dashboard) are complete. Purchases, sales, expenses, financial
-> reports and WhatsApp reporting are implemented in later phases.
+> **Status:** authentication, the inventory foundation (categories, suppliers,
+> products, opening stock, stock adjustments, stock movement history) and
+> purchases & sales (with revenue, COGS and gross profit on the dashboard) are
+> complete. Expenses, financial reports and WhatsApp reporting are implemented in
+> later phases.
 
 ## Stack
 
@@ -110,6 +111,7 @@ Migrations so far:
 | --- | --- |
 | `…_auth_and_settings` | User, Session, LoginAttempt, Setting, ExpenseCategory |
 | `…_inventory_foundation` | Category, Supplier, Product, StockMovement (+ CHECK constraints, case-insensitive unique indexes, append-only trigger on StockMovement) |
+| `…_purchases_and_sales` | Purchase, PurchaseItem, Sale, SaleItem; `StockMovement.purchaseId` / `saleId` (+ CHECK constraints, immutability triggers, deferred completeness triggers; see [Purchases & sales](#purchases--sales)) |
 
 Updating an existing database: pull the code, then `pnpm db:migrate` (development)
 or `pnpm db:deploy` (production). Migrations are additive; existing data is kept.
@@ -166,11 +168,11 @@ revokes the session on the server.
 
 | Page | What you can do |
 | --- | --- |
-| **Dashboard** `/` | Inventory value at cost, units in stock, low/out-of-stock counts, active products/categories/suppliers, low-stock list, recent stock movements. Financial metrics (sales, purchases, expenses, profit) are deliberately not shown until those modules exist. |
+| **Dashboard** `/` | Sales revenue, cost of goods sold, gross profit, number of sales and purchase totals (today and all time), recent sales and purchases, inventory value at cost, units in stock, low/out-of-stock counts, active products/categories/suppliers, low-stock list, recent stock movements. Expenses and net profit are not shown until that module exists. |
 | **Products** `/products` | Search by name or SKU; filter by category, stock level (low / out / above minimum) and status; sort; create products with opening stock; low-stock rows highlighted. |
 | **Product details** `/products/:id` | Prices, quantity, minimum stock, stock status, full stock movement history; edit details, adjust stock, archive/reactivate. |
 | **Categories** `/categories` | Create, edit, archive/reactivate; delete only categories never used by a product. |
-| **Suppliers** `/suppliers` | Create, edit, archive/reactivate, search by name, contact, phone or email. Suppliers are never deleted (future purchases reference them). |
+| **Suppliers** `/suppliers` | Create, edit, archive/reactivate, search by name, contact, phone or email. Suppliers are never deleted (purchases reference them). |
 
 All lists are paginated on the server and filters live in the URL.
 
@@ -211,9 +213,10 @@ so a retried request is applied only once. Archived products cannot be adjusted.
 
 | Field | Meaning |
 | --- | --- |
-| `type` | `OPENING`, `ADJUSTMENT` (now), `PURCHASE`, `SALE` (later phases) |
+| `type` | `OPENING`, `ADJUSTMENT`, `PURCHASE`, `SALE` |
 | `quantityChange` | signed change (`+` in, `−` out) |
-| `quantityAfter` | product quantity right after this movement |
+| `quantityAfter` | product quantity right after this movement (quantity before = after − change, shown in the history) |
+| `purchaseId` / `saleId` | the purchase or sale that caused a `PURCHASE` / `SALE` movement (required for those types, empty otherwise) |
 | `reason`, `createdBy`, `createdAt` | why, who, when |
 | `sequence` | ledger order (assigned under the row lock, so it reflects the real order of changes) |
 
@@ -253,6 +256,156 @@ trigger rejects `UPDATE` and `DELETE` on the table.
 
 Responses use `{ "data": … }` or `{ "error": { "code", "message", "details"? } }`.
 
+## Purchases & sales
+
+### Modules
+
+| Page | What you can do |
+| --- | --- |
+| **Sales** `/sales` | History with reference search (`SAL-000012` or `12`), date range, sort (newest, oldest, highest revenue), pagination. |
+| **New sale** `/sales/new` | Add lines (product, quantity) with available stock, current selling price and line totals; review; confirm. |
+| **Sale details** `/sales/:id` | Every item with its recorded unit price, unit cost, line total, cost total and gross profit. |
+| **Purchases** `/purchases` | History with reference search (`PUR-000003`), date range, supplier filter, sort, pagination. |
+| **New purchase** `/purchases/new` | Optional supplier, purchase date, lines (product, quantity, unit cost) with line totals; review; confirm. |
+| **Purchase details** `/purchases/:id` | Every item with its recorded unit cost and line total. |
+
+References are assigned by the database (`PUR-000001`, `SAL-000001`, …) and never reused.
+Dates are **business dates** in Africa/Addis_Ababa (default: today; future dates are rejected).
+
+### Purchase workflow
+
+1. Choose a supplier (optional, must be active), the purchase date and one line per
+   product: quantity (whole number ≥ 1) and the unit cost actually paid (prefilled
+   with the current cost price). A product can appear on only one line.
+2. **Review purchase** validates the form and shows the totals; **Confirm purchase**
+   sends it with a one-time request id.
+3. The server, in **one database transaction**:
+   - locks the supplier and requires it active;
+   - computes each line total (`quantity × unit cost`) and the purchase total with
+     `Prisma.Decimal`;
+   - for each product, in ascending id order, runs one guarded statement that adds
+     the quantity **and sets the product's current cost price to the unit cost paid**:
+     ```sql
+     UPDATE "Product" SET quantity = quantity + q, "costPrice" = unitCost
+      WHERE id = $1 AND "isActive" AND quantity + q <= max
+     RETURNING quantity, name, sku;
+     ```
+   - inserts the purchase, its items (product name, SKU, unit cost and line total as
+     **snapshots**) and one `PURCHASE` stock movement per item.
+4. Any failure (unknown/archived supplier or product, invalid values) rolls back
+   everything: no purchase, no items, no stock or cost change.
+
+The selling price is not changed by a purchase.
+
+### Sales workflow
+
+1. Choose the sale date and one line per product with a quantity. The form shows the
+   available stock and the current selling price; it warns if a quantity exceeds the
+   stock shown, but the server decides.
+2. **Review sale** → **Confirm sale** (one-time request id).
+3. The server, in **one database transaction**, for each product in ascending id order:
+   ```sql
+   UPDATE "Product" SET quantity = quantity - q
+    WHERE id = $1 AND "isActive" AND quantity >= q
+   RETURNING quantity, name, sku, "sellingPrice", "costPrice";
+   ```
+   If any line matches no row, the **whole sale is rejected** (`INSUFFICIENT_STOCK`,
+   naming the product and the available quantity) and nothing is stored. Otherwise
+   it computes, with `Prisma.Decimal`, each line total (`quantity × selling price`) and
+   cost total (`quantity × cost price`), then inserts the sale, its items (name, SKU,
+   unit price, unit cost, line total, cost total) and one `SALE` movement per item.
+
+**Prices come from the database, never from the browser.** The sale price is the
+product's current selling price at the moment of sale; there is no price override.
+Requests that include prices, costs or totals are rejected (422). To sell at a
+different price, change the product's selling price first.
+
+**Concurrency.** The guarded `UPDATE` is evaluated by PostgreSQL against the latest
+committed row under a row lock, so simultaneous sales of the same product are
+serialized and can never oversell; a product's stock never becomes negative. All
+writers lock products in ascending id order, so multi-item purchases and sales
+cannot deadlock each other. Movements are inserted while the rows are still locked,
+so the ledger `sequence` reflects the real order of stock changes.
+
+**Duplicate submissions.** Each confirmation carries a `clientRequestId` (UUID,
+required, unique per table). Re-sending the same id returns the original purchase or
+sale with `replayed: true` (HTTP 200) and changes nothing, including when the retries
+arrive simultaneously.
+
+### Financial definitions
+
+All amounts are `Decimal` in PostgreSQL and in the server; the API returns exact
+decimal strings. JavaScript floating-point is never used for money (form previews use
+integer-cent `BigInt` arithmetic; the server recomputes everything).
+
+| Figure | Definition |
+| --- | --- |
+| Revenue | Σ sale item line totals (`quantity × unit price snapshot`) |
+| Cost of goods sold (COGS) | Σ sale item cost totals (`quantity × unit cost snapshot`) |
+| Gross profit | Revenue − COGS (can be negative) |
+| Purchase total | Σ purchase item line totals |
+| Inventory value | Σ current quantity × current cost price (active products) |
+
+Purchases are **inventory acquisitions, not expenses**: they are reported separately
+and never subtracted from gross profit. The dashboard shows each figure for **today**
+(the current Addis Ababa business date, matched against the transaction date) and
+**all time**.
+
+Worked example: a product costs 100, sells for 150 and has 20 units. A purchase of
+10 units at 110 → 30 units, current cost 110. A sale of 2 units records unit price
+150 and unit cost 110: revenue 300, COGS 220, gross profit 80, 28 units left. Changing
+the product's prices afterwards does not change that sale.
+
+### Historical snapshots
+
+Purchase and sale items store the product name, SKU, quantity, unit price/cost and
+totals as they were at the time of the transaction. Detail pages and all financial
+figures read these snapshots, never the product's current prices.
+
+### Integrity rules (database-enforced)
+
+- `Purchase`, `PurchaseItem`, `Sale`, `SaleItem` rows are **immutable**: a trigger
+  rejects `UPDATE` and `DELETE`. There are no edit/delete endpoints.
+- Deferred constraint triggers check at **COMMIT** that every purchase/sale has at
+  least one item, that its header totals equal the sum of its items, and that every
+  item has exactly one matching `PURCHASE`/`SALE` movement (same product and
+  quantity). A purchase or sale can therefore never be stored without its stock
+  movements, even by code that bypasses the services.
+- `lineTotal = quantity × unit price/cost` and `costTotal = quantity × unit cost` are
+  CHECK constraints; quantities are > 0 and amounts ≥ 0.
+- A `PURCHASE` movement must reference a purchase and add stock; a `SALE` movement
+  must reference a sale and remove stock; other types reference neither.
+- One line per product per transaction (unique indexes on items and movements).
+- Foreign keys are `RESTRICT`: products, suppliers, purchases and sales with history
+  cannot be deleted.
+
+### Purchases & sales API (admin session required; POST requires the trusted Origin)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET /api/purchases` | List: `q` (reference), `from`, `to` (YYYY-MM-DD, inclusive), `supplierId`, `sort=newest\|oldest\|total`, `page`, `pageSize` |
+| `POST /api/purchases` | `{ supplierId?, purchaseDate, notes?, items: [{ productId, quantity, unitCost }], clientRequestId }` → 201 `{ purchase, replayed: false }`, or 200 `replayed: true` |
+| `GET /api/purchases/:id` | Purchase with items (snapshots) |
+| `GET /api/sales` | List: `q`, `from`, `to`, `sort`, `page`, `pageSize` |
+| `POST /api/sales` | `{ saleDate, notes?, items: [{ productId, quantity }], clientRequestId }` → 201 / 200 replayed; 422 `INSUFFICIENT_STOCK`, `PRODUCT_ARCHIVED`, `PRODUCT_NOT_FOUND`, `VALIDATION_FAILED` |
+| `GET /api/sales/:id` | Sale with items (price and cost snapshots, gross profit) |
+| `GET /api/dashboard/financial` | `{ metrics: { businessDate, today, allTime }, recentSales, recentPurchases }` |
+
+Line-specific errors use field keys such as `items.2.quantity` (index in the request).
+
+### Limitations
+
+- **No voiding or cancellation.** Recorded purchases and sales are permanent. A
+  mistaken entry has to be compensated with a stock adjustment (with a reason), and
+  its amounts remain in revenue/purchase totals. Proper voiding (compensating
+  movements, void status excluded from totals, audit trail) is planned for a later phase.
+- No per-sale price override or discounts; the selling price is the product's current price.
+- A replayed `clientRequestId` returns the originally recorded transaction even if the
+  retried payload differs (the client generates a new id for every reviewed submission).
+- Purchases do not support partial receipts, returns or supplier payments; there is no
+  customer management.
+- Forms list up to 1,000 active products.
+
 ## 10. Run tests
 
 ```bash
@@ -266,6 +419,11 @@ Integration tests use the real database in `DATABASE_URL_TEST`. Before deleting
 anything they check that both the URL **and** the connected database name end in
 `_test`; otherwise they refuse to run. They apply migrations with
 `prisma migrate deploy` (non-destructive) and empty tables between tests.
+
+The purchase and sales suites (`tests/integration/purchases.test.ts`, `sales.test.ts`,
+`financial-dashboard.test.ts`) cover totals, snapshots, validation, idempotency,
+rollback of partially applied transactions, concurrent sales (no overselling),
+ledger reconciliation, database integrity triggers, authentication and CSRF.
 
 ## 11. Build for production
 
@@ -337,12 +495,13 @@ Production checklist:
 ```
 prisma/                 schema, migrations, seed CLI
 scripts/db/             local PostgreSQL bootstrap (psql + SCRAM verifier)
-src/app/                pages: (app)/ protected group (dashboard, products, categories,
-                        suppliers), login/; api/ route handlers
+src/app/                pages: (app)/ protected group (dashboard, sales, purchases, products,
+                        categories, suppliers), login/; api/ route handlers
 src/components/         shared UI (ui/ primitives, movement table, status toggle, nav)
 src/lib/                shared code (env validation, dates, money formatting, Zod schemas)
 src/server/             server-only code: db client, auth, http helpers, seed,
-                        inventory/ services (categories, suppliers, products, stock, dashboard)
+                        inventory/ services (categories, suppliers, products, stock, dashboard),
+                        transactions/ services (purchases, sales, financials)
 src/proxy.ts            navigation redirect for requests without a session cookie
 tests/unit/             no database required
 tests/integration/      real PostgreSQL (DATABASE_URL_TEST)

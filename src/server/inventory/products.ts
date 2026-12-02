@@ -194,3 +194,23 @@ export async function setProductActive(id: string, isActive: boolean): Promise<P
     return toDto(row);
   });
 }
+
+/** Active products for the purchase/sale forms. Display only: the server re-reads everything. */
+export interface ProductOption {
+  id: string;
+  name: string;
+  sku: string;
+  quantity: number;
+  costPrice: string;
+  sellingPrice: string;
+}
+
+export async function listActiveProductOptions(limit = 1000): Promise<ProductOption[]> {
+  const rows = await getDb().product.findMany({
+    where: { isActive: true },
+    select: { id: true, name: true, sku: true, quantity: true, costPrice: true, sellingPrice: true },
+    orderBy: [{ name: "asc" }, { sku: "asc" }],
+    take: limit,
+  });
+  return rows.map((row) => ({ ...row, costPrice: row.costPrice.toFixed(2), sellingPrice: row.sellingPrice.toFixed(2) }));
+}

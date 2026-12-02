@@ -44,3 +44,22 @@ export function assertProductActive(product: LockedProduct): void {
     throw conflict("PRODUCT_ARCHIVED", "This product is archived. Reactivate it before making changes.");
   }
 }
+
+/**
+ * A purchase takes FOR SHARE on its supplier and requires it active.
+ * Archiving a supplier updates the row (exclusive lock), so a purchase can
+ * never be recorded against a supplier archived in the same instant.
+ */
+export async function lockActiveSupplier(tx: DbClient, supplierId: string): Promise<void> {
+  const rows = await tx.$queryRaw<{ isActive: boolean }[]>`
+    SELECT "isActive" FROM "Supplier" WHERE "id" = ${supplierId} FOR SHARE`;
+  const row = rows[0];
+  if (!row) {
+    throw fieldError("SUPPLIER_NOT_FOUND", "The selected supplier does not exist.", { supplierId: ["Select an existing supplier."] });
+  }
+  if (!row.isActive) {
+    throw fieldError("SUPPLIER_INACTIVE", "The selected supplier is archived.", {
+      supplierId: ["This supplier is archived. Choose an active supplier or reactivate it first."],
+    });
+  }
+}

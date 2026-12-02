@@ -26,6 +26,8 @@ model User {
 
   sessions       Session[]
   stockMovements StockMovement[]
+  purchases      Purchase[]
+  sales          Sale[]
 }
 
 /// Database-backed session. Only the SHA-256 hash of the cookie token is stored.
@@ -111,6 +113,8 @@ model Supplier {
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 
+  purchases Purchase[]
+
   @@index([isActive, name])
 }
 
@@ -133,12 +137,15 @@ model Product {
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 
   stockMovements StockMovement[]
+  purchaseItems  PurchaseItem[]
+  saleItems      SaleItem[]
 
   @@index([categoryId])
   @@index([isActive, name])
 }
 
-/// PURCHASE and SALE are written by the purchase/sales modules (later phases).
+/// OPENING: product creation. ADJUSTMENT: manual correction with a reason.
+/// PURCHASE / SALE: written only by the purchase and sales services.
 enum StockMovementType {
   OPENING
   ADJUSTMENT
@@ -167,11 +174,124 @@ model StockMovement {
   createdBy       User?             @relation(fields: [createdById], references: [id], onDelete: Restrict)
   /// Client-generated idempotency key: a retried request is applied once.
   clientRequestId String?           @unique @db.Uuid
+  /// Set exactly for PURCHASE movements (CHECK enforced).
+  purchaseId      String?
+  purchase        Purchase?         @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  /// Set exactly for SALE movements (CHECK enforced).
+  saleId          String?
+  sale            Sale?             @relation(fields: [saleId], references: [id], onDelete: Restrict)
   createdAt       DateTime          @default(now()) @db.Timestamptz(3)
 
   @@index([productId, sequence])
   @@index([createdAt])
   @@index([type, createdAt])
+  @@index([purchaseId])
+  @@index([saleId])
+}
+
+// ─── Purchases & sales ─────────────────────────────────────────────────────
+//
+// Integrity rules enforced in the database (see migration purchases_and_sales):
+//   * Purchase, PurchaseItem, Sale and SaleItem rows are immutable (trigger)
+//   * at COMMIT, every purchase/sale has >= 1 item, header totals equal the sum
+//     of its items, and every item has exactly one matching PURCHASE/SALE
+//     stock movement (deferred constraint triggers)
+//   * line totals = quantity x unit snapshot (CHECK), amounts >= 0, quantity > 0
+//   * one line per product per transaction (unique index)
+// Items keep name/SKU/price/cost snapshots, so later product edits never
+// change recorded history.
+
+/// Stock received from a supplier. Inventory acquisition, not an expense.
+model Purchase {
+  id              String    @id @default(cuid())
+  /// Human reference number, displayed as PUR-000001.
+  number          Int       @unique @default(autoincrement())
+  supplierId      String?
+  supplier        Supplier? @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  /// Business date (Africa/Addis_Ababa) the stock was purchased.
+  purchaseDate    DateTime  @db.Date
+  notes           String?   @db.VarChar(1000)
+  /// SUM(item.lineTotal), calculated by the server.
+  totalAmount     Decimal   @db.Decimal(15, 2)
+  itemCount       Int
+  createdById     String?
+  createdBy       User?     @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  /// Client-generated idempotency key: a retried submission is applied once.
+  clientRequestId String    @unique @db.Uuid
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+
+  items          PurchaseItem[]
+  stockMovements StockMovement[]
+
+  @@index([purchaseDate, number])
+  @@index([supplierId])
+}
+
+model PurchaseItem {
+  id          String   @id @default(cuid())
+  purchaseId  String
+  purchase    Purchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  /// Product name and SKU at purchase time.
+  productName String   @db.VarChar(120)
+  productSku  String   @db.VarChar(40)
+  quantity    Int
+  /// Unit cost paid; also became the product's current cost price.
+  unitCost    Decimal  @db.Decimal(12, 2)
+  /// quantity x unitCost (CHECK enforced).
+  lineTotal   Decimal  @db.Decimal(15, 2)
+
+  @@unique([purchaseId, productId])
+  @@index([productId])
+}
+
+/// Stock sold. Prices and costs are read from the product rows at sale time.
+model Sale {
+  id              String   @id @default(cuid())
+  /// Human reference number, displayed as SAL-000001.
+  number          Int      @unique @default(autoincrement())
+  /// Business date (Africa/Addis_Ababa) of the sale.
+  saleDate        DateTime @db.Date
+  notes           String?  @db.VarChar(1000)
+  /// Revenue: SUM(item.lineTotal).
+  totalAmount     Decimal  @db.Decimal(15, 2)
+  /// Cost of goods sold: SUM(item.costTotal).
+  totalCost       Decimal  @db.Decimal(15, 2)
+  itemCount       Int
+  createdById     String?
+  createdBy       User?    @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  /// Client-generated idempotency key: a retried submission is applied once.
+  clientRequestId String   @unique @db.Uuid
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+
+  items          SaleItem[]
+  stockMovements StockMovement[]
+
+  @@index([saleDate, number])
+}
+
+model SaleItem {
+  id          String  @id @default(cuid())
+  saleId      String
+  sale        Sale    @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  productId   String
+  product     Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  /// Product name and SKU at sale time.
+  productName String  @db.VarChar(120)
+  productSku  String  @db.VarChar(40)
+  quantity    Int
+  /// Product selling price at sale time.
+  unitPrice   Decimal @db.Decimal(12, 2)
+  /// Product cost price at sale time (COGS basis).
+  unitCost    Decimal @db.Decimal(12, 2)
+  /// quantity x unitPrice (CHECK enforced).
+  lineTotal   Decimal @db.Decimal(15, 2)
+  /// quantity x unitCost (CHECK enforced).
+  costTotal   Decimal @db.Decimal(15, 2)
+
+  @@unique([saleId, productId])
+  @@index([productId])
 }
 
 // ─── Expenses (reference data; Expense itself arrives in its own phase) ────

@@ -1,4 +1,5 @@
 import type { Prisma, StockMovementType } from "@/generated/prisma/client";
+import { formatReference, PURCHASE_PREFIX, SALE_PREFIX } from "@/lib/references";
 import { MAX_QUANTITY } from "@/lib/validation/common";
 import type { StockAdjustmentInput } from "@/lib/validation/inventory";
 import type { DbClient } from "@/server/auth/session";
@@ -15,8 +16,9 @@ import { type Page, pageArgs, toPage } from "@/server/pagination";
  *                    = quantityAfter of the movement with the highest sequence
  *
  * Every stock change (OPENING here and in products.ts, ADJUSTMENT here, PURCHASE
- * and SALE in later phases) updates Product.quantity and inserts its movement in
- * the same transaction. Movements are append-only (database trigger).
+ * in transactions/purchases.ts, SALE in transactions/sales.ts) updates
+ * Product.quantity and inserts its movement in the same transaction.
+ * Movements are append-only (database trigger).
  */
 
 export interface StockMovementDto {
@@ -27,8 +29,15 @@ export interface StockMovementDto {
   productSku: string;
   type: StockMovementType;
   quantityChange: number;
+  /** Derived exactly: quantityAfter − quantityChange. */
+  quantityBefore: number;
   quantityAfter: number;
   reason: string | null;
+  /** The purchase/sale that caused a PURCHASE/SALE movement. */
+  purchaseId: string | null;
+  purchaseReference: string | null;
+  saleId: string | null;
+  saleReference: string | null;
   createdBy: string | null;
   createdAt: string;
 }
@@ -41,8 +50,12 @@ const select = {
   quantityChange: true,
   quantityAfter: true,
   reason: true,
+  purchaseId: true,
+  saleId: true,
   createdAt: true,
   product: { select: { name: true, sku: true } },
+  purchase: { select: { number: true } },
+  sale: { select: { number: true } },
   createdBy: { select: { email: true } },
 } satisfies Prisma.StockMovementSelect;
 
@@ -55,8 +68,13 @@ function toDto(row: Prisma.StockMovementGetPayload<{ select: typeof select }>): 
     productSku: row.product.sku,
     type: row.type,
     quantityChange: row.quantityChange,
+    quantityBefore: row.quantityAfter - row.quantityChange,
     quantityAfter: row.quantityAfter,
     reason: row.reason,
+    purchaseId: row.purchaseId,
+    purchaseReference: row.purchase ? formatReference(PURCHASE_PREFIX, row.purchase.number) : null,
+    saleId: row.saleId,
+    saleReference: row.sale ? formatReference(SALE_PREFIX, row.sale.number) : null,
     createdBy: row.createdBy?.email ?? null,
     createdAt: row.createdAt.toISOString(),
   };

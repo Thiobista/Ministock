@@ -3,24 +3,30 @@ import Link from "next/link";
 import { MovementTable } from "@/components/movement-table";
 import { EmptyState, StockBadge } from "@/components/ui/display";
 import { button, card, table } from "@/components/ui/styles";
-import { formatMoney, formatQuantity } from "@/lib/money";
+import { formatBusinessDate } from "@/lib/dates";
+import { formatAmount, formatMoney, formatQuantity } from "@/lib/money";
 import { requireAdmin } from "@/server/auth/current-admin";
 import { getInventoryMetrics, getLowStockProducts, getRecentMovements } from "@/server/inventory/dashboard";
 import { getSettings } from "@/server/settings";
+import { type FinancialTotals, getFinancialMetrics, getRecentPurchases, getRecentSales } from "@/server/transactions/financials";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
 /**
- * Inventory dashboard: live figures from the database only. Financial metrics
- * (sales, purchases, expenses, COGS, profit) are intentionally absent until
- * those modules exist; no placeholder numbers are shown.
+ * Dashboard: live figures from the database only, no placeholder numbers.
+ * Sales figures use the historical price/cost snapshots recorded on each sale.
+ * Purchases are shown as inventory acquisitions and are not subtracted from
+ * gross profit. Expenses (and net profit) arrive with the expenses module.
  */
 export default async function DashboardPage() {
   await requireAdmin();
-  const [metrics, lowStock, recentMovements, settings] = await Promise.all([
+  const [metrics, financials, lowStock, recentMovements, recentSales, recentPurchases, settings] = await Promise.all([
     getInventoryMetrics(),
+    getFinancialMetrics(),
     getLowStockProducts(8),
     getRecentMovements(8),
+    getRecentSales(5),
+    getRecentPurchases(5),
     getSettings(),
   ]);
 
@@ -28,8 +34,32 @@ export default async function DashboardPage() {
     <div className="mx-auto max-w-7xl space-y-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">{settings?.businessName ?? "MiniStock"}</h1>
-        <p className="mt-1 text-sm text-slate-600">Inventory overview. Figures include active products only.</p>
+        <p className="mt-1 text-sm text-slate-600">
+          Sales, purchases and inventory overview. Amounts in ETB. Today is {formatBusinessDate(financials.businessDate)} (Addis Ababa).
+        </p>
       </div>
+
+      <section aria-labelledby="sales-heading" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="sales-heading" className="text-lg font-semibold">
+            Sales &amp; purchases
+          </h2>
+          <div className="flex gap-2">
+            <Link href="/sales/new" className={button.primary}>
+              New sale
+            </Link>
+            <Link href="/purchases/new" className={button.secondary}>
+              New purchase
+            </Link>
+          </div>
+        </div>
+        <FinancialRow title="Today" totals={financials.today} />
+        <FinancialRow title="All time" totals={financials.allTime} />
+        <p className="text-xs text-slate-500">
+          Gross profit = revenue − cost of goods sold (unit cost recorded at the time of each sale). Purchases add to
+          inventory and are not subtracted from profit. Operating expenses are not recorded yet.
+        </p>
+      </section>
 
       <section aria-labelledby="inventory-heading" className="space-y-3">
         <h2 id="inventory-heading" className="text-lg font-semibold">
@@ -54,11 +84,100 @@ export default async function DashboardPage() {
           <Metric label="Active categories" value={formatQuantity(metrics.activeCategories)} href="/categories" />
           <Metric label="Active suppliers" value={formatQuantity(metrics.activeSuppliers)} href="/suppliers" />
         </div>
-        <p className={`${card} px-4 py-3 text-sm text-slate-600`}>
-          Sales, purchases, expenses, cost of goods sold and profit will appear here once those modules are added.
-          They are not shown yet, so no figure on this page is a placeholder.
-        </p>
+        <p className="text-xs text-slate-500">Inventory figures include active products only.</p>
       </section>
+
+      <div className="grid gap-8 lg:grid-cols-2">
+        <section aria-labelledby="recent-sales-heading" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 id="recent-sales-heading" className="text-lg font-semibold">
+              Recent sales
+            </h2>
+            <Link href="/sales" className={button.link}>
+              View all
+            </Link>
+          </div>
+          {recentSales.length === 0 ? (
+            <EmptyState title="No sales yet">
+              <Link href="/sales/new" className="underline">
+                Record a sale
+              </Link>
+            </EmptyState>
+          ) : (
+            <div className={table.wrapper}>
+              <table className={table.table}>
+                <thead className="bg-slate-50">
+                  <tr>
+                    <th scope="col" className={table.th}>Reference</th>
+                    <th scope="col" className={table.th}>Date</th>
+                    <th scope="col" className={table.thRight}>Items</th>
+                    <th scope="col" className={table.thRight}>Revenue</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {recentSales.map((s) => (
+                    <tr key={s.id}>
+                      <td className={table.td}>
+                        <Link href={`/sales/${s.id}`} className="font-mono font-medium text-slate-900 hover:underline">
+                          {s.reference}
+                        </Link>
+                      </td>
+                      <td className={`${table.td} whitespace-nowrap`}>{formatBusinessDate(s.saleDate)}</td>
+                      <td className={table.tdRight}>{formatQuantity(s.itemCount)}</td>
+                      <td className={`${table.tdRight} font-medium text-slate-900`}>{formatAmount(s.totalAmount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section aria-labelledby="recent-purchases-heading" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 id="recent-purchases-heading" className="text-lg font-semibold">
+              Recent purchases
+            </h2>
+            <Link href="/purchases" className={button.link}>
+              View all
+            </Link>
+          </div>
+          {recentPurchases.length === 0 ? (
+            <EmptyState title="No purchases yet">
+              <Link href="/purchases/new" className="underline">
+                Record a purchase
+              </Link>
+            </EmptyState>
+          ) : (
+            <div className={table.wrapper}>
+              <table className={table.table}>
+                <thead className="bg-slate-50">
+                  <tr>
+                    <th scope="col" className={table.th}>Reference</th>
+                    <th scope="col" className={table.th}>Date</th>
+                    <th scope="col" className={table.th}>Supplier</th>
+                    <th scope="col" className={table.thRight}>Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {recentPurchases.map((p) => (
+                    <tr key={p.id}>
+                      <td className={table.td}>
+                        <Link href={`/purchases/${p.id}`} className="font-mono font-medium text-slate-900 hover:underline">
+                          {p.reference}
+                        </Link>
+                      </td>
+                      <td className={`${table.td} whitespace-nowrap`}>{formatBusinessDate(p.purchaseDate)}</td>
+                      <td className={table.td}>{p.supplierName ?? <span className="text-slate-400">—</span>}</td>
+                      <td className={`${table.tdRight} font-medium text-slate-900`}>{formatAmount(p.totalAmount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
 
       <div className="grid gap-8 lg:grid-cols-2">
         <section aria-labelledby="low-stock-heading" className="space-y-3">
@@ -138,6 +257,27 @@ export default async function DashboardPage() {
           <MovementTable movements={recentMovements} showProduct />
         )}
       </section>
+    </div>
+  );
+}
+
+function FinancialRow({ title, totals }: { title: string; totals: FinancialTotals }) {
+  const negative = totals.grossProfit.startsWith("-");
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium text-slate-500">{title}</h3>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <Metric label="Sales revenue" value={formatMoney(totals.revenue)} />
+        <Metric label="Cost of goods sold" value={formatMoney(totals.cogs)} />
+        <Metric label="Gross profit" value={formatMoney(totals.grossProfit)} warn={negative} />
+        <Metric label="Number of sales" value={formatQuantity(totals.salesCount)} href="/sales" />
+        <Metric
+          label="Purchases"
+          value={formatMoney(totals.purchasesTotal)}
+          hint={`${formatQuantity(totals.purchasesCount)} purchase${totals.purchasesCount === 1 ? "" : "s"}`}
+          href="/purchases"
+        />
+      </div>
     </div>
   );
 }

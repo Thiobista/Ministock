@@ -64,6 +64,17 @@ export function FilterSelect({
   );
 }
 
+export function FilterDate({ id, name, label, defaultValue }: { id: string; name: string; label: string; defaultValue?: string }) {
+  return (
+    <div className="sm:w-44">
+      <label htmlFor={id} className="block text-xs font-medium text-slate-600">
+        {label}
+      </label>
+      <input id={id} name={name} type="date" defaultValue={defaultValue} className={input} />
+    </div>
+  );
+}
+
 export const STATUS_OPTIONS = [
   { value: "active", label: "Active" },
   { value: "archived", label: "Archived" },

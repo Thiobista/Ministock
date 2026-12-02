@@ -17,7 +17,7 @@ export async function resetDatabase(): Promise<void> {
   if (!name) throw new Error("could not determine the current database");
   assertTestDatabaseName(name);
   // TRUNCATE does not fire the row-level append-only trigger on StockMovement.
-  await db.$executeRaw`TRUNCATE TABLE "StockMovement", "Product", "Category", "Supplier", "Session", "LoginAttempt", "User", "Setting", "ExpenseCategory" RESTART IDENTITY CASCADE`;
+  await db.$executeRaw`TRUNCATE TABLE "StockMovement", "SaleItem", "Sale", "PurchaseItem", "Purchase", "Product", "Category", "Supplier", "Session", "LoginAttempt", "User", "Setting", "ExpenseCategory" RESTART IDENTITY CASCADE`;
 }
 
 /** Signs in through the real login route and returns the Cookie header value. */

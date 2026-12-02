@@ -120,3 +120,18 @@ export async function setSupplierActive(id: string, isActive: boolean): Promise<
   if (updated.count === 0) throw notFound("Supplier");
   return getSupplier(id);
 }
+
+/** Active suppliers for the purchase form and filters. */
+export async function listActiveSupplierOptions(): Promise<{ id: string; name: string }[]> {
+  return getDb().supplier.findMany({
+    where: { isActive: true },
+    select: { id: true, name: true },
+    orderBy: { name: "asc" },
+    take: 500,
+  });
+}
+
+/** All suppliers (including archived) for history filters. */
+export async function listSupplierOptions(): Promise<{ id: string; name: string; isActive: boolean }[]> {
+  return getDb().supplier.findMany({ select: { id: true, name: true, isActive: true }, orderBy: { name: "asc" }, take: 1000 });
+}
