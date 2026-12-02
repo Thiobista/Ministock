@@ -16,7 +16,22 @@ export async function resetDatabase(): Promise<void> {
   const name = rows[0]?.name;
   if (!name) throw new Error("could not determine the current database");
   assertTestDatabaseName(name);
-  await db.$executeRaw`TRUNCATE TABLE "Session", "LoginAttempt", "User", "Setting", "ExpenseCategory" RESTART IDENTITY CASCADE`;
+  // TRUNCATE does not fire the row-level append-only trigger on StockMovement.
+  await db.$executeRaw`TRUNCATE TABLE "StockMovement", "Product", "Category", "Supplier", "Session", "LoginAttempt", "User", "Setting", "ExpenseCategory" RESTART IDENTITY CASCADE`;
+}
+
+/** Signs in through the real login route and returns the Cookie header value. */
+export async function signInAsAdmin(): Promise<string> {
+  const { POST } = await import("@/app/api/auth/login/route");
+  const response = await POST(apiRequest("/api/auth/login", { body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD } }), undefined);
+  const cookie = cookieFromResponse(response);
+  if (response.status !== 200 || !cookie) throw new Error(`test sign-in failed with status ${response.status}`);
+  return cookie;
+}
+
+/** Route context for dynamic `[id]` handlers, as Next.js passes it. */
+export function routeParams<T extends Record<string, string>>(params: T): { params: Promise<T> } {
+  return { params: Promise.resolve(params) };
 }
 
 export async function createAdmin(email = ADMIN_EMAIL, password = ADMIN_PASSWORD) {

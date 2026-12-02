@@ -19,6 +19,9 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["tests/unit/**/*.test.ts"],
+          // Some tests import route modules (and the large generated Prisma
+          // client); a cold transform cache can exceed the 5 s default.
+          testTimeout: 30_000,
         },
       },
       {

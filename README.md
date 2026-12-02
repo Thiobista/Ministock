@@ -4,9 +4,10 @@ Stock & financial management for a single-branch business: products, purchases,
 sales, expenses, a financial dashboard and a daily WhatsApp report sent through
 the Meta WhatsApp Cloud API.
 
-> **Status:** foundation and administrator authentication are complete.
-> Inventory, sales, expenses, reporting and WhatsApp modules are implemented in
-> later phases.
+> **Status:** authentication and the inventory foundation (categories,
+> suppliers, products, opening stock, stock adjustments, stock movement history,
+> inventory dashboard) are complete. Purchases, sales, expenses, financial
+> reports and WhatsApp reporting are implemented in later phases.
 
 ## Stack
 
@@ -103,6 +104,16 @@ pnpm db:migrate      # development: applies migrations (uses the shadow database
 In production or CI use `pnpm db:deploy`, which only applies pending migrations.
 The integration tests apply migrations to the test database automatically.
 
+Migrations so far:
+
+| Migration | Adds |
+| --- | --- |
+| `…_auth_and_settings` | User, Session, LoginAttempt, Setting, ExpenseCategory |
+| `…_inventory_foundation` | Category, Supplier, Product, StockMovement (+ CHECK constraints, case-insensitive unique indexes, append-only trigger on StockMovement) |
+
+Updating an existing database: pull the code, then `pnpm db:migrate` (development)
+or `pnpm db:deploy` (production). Migrations are additive; existing data is kept.
+
 ## 6. Generate the Prisma client
 
 Runs automatically on `pnpm install`. After changing `prisma/schema.prisma`:
@@ -130,6 +141,9 @@ pnpm db:seed --reset-admin-password
 
 There is no registration page. The seed is the only way to create the administrator.
 
+The seed creates **no** inventory data. Categories, suppliers and products are
+entered through the application, so every stock figure has a real, recorded origin.
+
 ## 8. Start the development server
 
 ```bash
@@ -143,6 +157,101 @@ Health check: `curl http://localhost:3000/api/health` → `{"data":{"status":"ok
 Open http://localhost:3000. You are redirected to `/login`; sign in with
 `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Sessions last 12 hours. **Sign out** (top right)
 revokes the session on the server.
+
+---
+
+## Inventory
+
+### Modules
+
+| Page | What you can do |
+| --- | --- |
+| **Dashboard** `/` | Inventory value at cost, units in stock, low/out-of-stock counts, active products/categories/suppliers, low-stock list, recent stock movements. Financial metrics (sales, purchases, expenses, profit) are deliberately not shown until those modules exist. |
+| **Products** `/products` | Search by name or SKU; filter by category, stock level (low / out / above minimum) and status; sort; create products with opening stock; low-stock rows highlighted. |
+| **Product details** `/products/:id` | Prices, quantity, minimum stock, stock status, full stock movement history; edit details, adjust stock, archive/reactivate. |
+| **Categories** `/categories` | Create, edit, archive/reactivate; delete only categories never used by a product. |
+| **Suppliers** `/suppliers` | Create, edit, archive/reactivate, search by name, contact, phone or email. Suppliers are never deleted (future purchases reference them). |
+
+All lists are paginated on the server and filters live in the URL.
+
+### Opening stock
+
+When a product is created you enter its **opening quantity**: the stock on hand
+right now. The product and an `OPENING` stock movement (`+opening`, quantity
+after = opening) are stored in **one transaction**, so neither can exist without
+the other. A product created with 0 units still gets an `OPENING 0 → 0` entry,
+so every product's history starts with its opening balance.
+
+### Stock adjustments
+
+Quantity can **not** be edited on the product form; the product update API rejects
+any `quantity` field (422). To correct stock (breakage, theft, recount):
+
+1. Open the product → **Adjust stock**.
+2. Choose add or remove, enter the number of units and a **reason** (required).
+3. Review the resulting quantity, then **Confirm adjustment**.
+
+The server applies it with a single guarded statement:
+
+```sql
+UPDATE "Product" SET quantity = quantity + Δ
+ WHERE id = $1 AND "isActive" AND quantity + Δ >= 0
+RETURNING quantity;
+```
+
+and inserts the `ADJUSTMENT` movement with the returned quantity in the same
+transaction. PostgreSQL row locking serializes concurrent adjustments, so no update
+is lost and stock can never become negative (a removal larger than the stock is
+rejected with `INSUFFICIENT_STOCK`). Each confirmation carries an idempotency key,
+so a retried request is applied only once. Archived products cannot be adjusted.
+
+### Stock movement history
+
+`StockMovement` is the ledger behind every quantity:
+
+| Field | Meaning |
+| --- | --- |
+| `type` | `OPENING`, `ADJUSTMENT` (now), `PURCHASE`, `SALE` (later phases) |
+| `quantityChange` | signed change (`+` in, `−` out) |
+| `quantityAfter` | product quantity right after this movement |
+| `reason`, `createdBy`, `createdAt` | why, who, when |
+| `sequence` | ledger order (assigned under the row lock, so it reflects the real order of changes) |
+
+Movements are **append-only**: there are no edit/delete endpoints, and a database
+trigger rejects `UPDATE` and `DELETE` on the table.
+
+### Integrity rules
+
+- `product.quantity = SUM(quantityChange) = quantityAfter of the latest movement`,
+  for every product, always. A reconciliation query (`findLedgerDiscrepancies`)
+  is exercised by the tests after concurrent workloads.
+- Quantities are non-negative integers; money is `Decimal(12,2)`, non-negative,
+  handled as exact decimal strings in the API and summed by PostgreSQL in
+  `numeric`. JavaScript floating-point is never used for money.
+- SKUs are stored trimmed and uppercase, so `coke-500` and `COKE-500` are the same
+  SKU (unique index). Category and supplier names are whitespace-normalized and
+  unique case-insensitively (`lower(name)` unique index).
+- Products and categories with history cannot be deleted (foreign keys), only
+  archived. A category cannot be archived while it has active products, and an
+  archived product or category must be reactivated before it can be edited.
+- Low stock means `quantity ≤ minimum stock level`. Inventory value is
+  `Σ quantity × current cost price` over **active** products.
+
+### Inventory API (all require an admin session; unsafe methods require the trusted Origin)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET/POST /api/categories` | List (`q`, `status`, `page`, `pageSize`) / create |
+| `GET/PATCH/DELETE /api/categories/:id` | Read / edit / delete (409 if linked to products) |
+| `PUT /api/categories/:id/status` | `{ isActive }` |
+| `GET/POST /api/suppliers`, `GET/PATCH /api/suppliers/:id`, `PUT /api/suppliers/:id/status` | Suppliers (no delete) |
+| `GET/POST /api/products` | List (`q`, `categoryId`, `stock=all\|low\|out\|in`, `status`, `sort`, paging) / create with `openingQuantity` |
+| `GET/PATCH /api/products/:id`, `PUT /api/products/:id/status` | Read / edit (no quantity) / archive-reactivate |
+| `GET/POST /api/products/:id/stock-movements` | Product history / adjustment `{ quantityChange, reason, clientRequestId? }` |
+| `GET /api/stock-movements`, `GET /api/stock-movements/:id` | Ledger across products (`productId`, `type`, paging) / one movement |
+| `GET /api/dashboard/inventory` | Inventory metrics, low-stock products, recent movements |
+
+Responses use `{ "data": … }` or `{ "error": { "code", "message", "details"? } }`.
 
 ## 10. Run tests
 
@@ -219,17 +328,21 @@ Production checklist:
   10 failures per IP per 15 minutes; per account, a cool-down after the 5th
   consecutive failure that doubles from 30 s up to 15 minutes. Never a permanent lock.
 - **Database:** CHECK constraints enforce normalized emails, Argon2id hashes,
-  SHA-256 token hashes and valid settings, in addition to application validation.
+  SHA-256 token hashes, valid settings, non-negative prices and quantities, SKU
+  format and ledger consistency, in addition to application validation. Stock
+  movements are append-only (trigger).
 
 ## Project layout
 
 ```
 prisma/                 schema, migrations, seed CLI
 scripts/db/             local PostgreSQL bootstrap (psql + SCRAM verifier)
-src/app/                pages: (app)/ protected group, login/; api/ route handlers
-src/components/         client components
-src/lib/                shared code (env validation, dates, Zod schemas)
-src/server/             server-only code: db client, auth, http helpers, seed
+src/app/                pages: (app)/ protected group (dashboard, products, categories,
+                        suppliers), login/; api/ route handlers
+src/components/         shared UI (ui/ primitives, movement table, status toggle, nav)
+src/lib/                shared code (env validation, dates, money formatting, Zod schemas)
+src/server/             server-only code: db client, auth, http helpers, seed,
+                        inventory/ services (categories, suppliers, products, stock, dashboard)
 src/proxy.ts            navigation redirect for requests without a session cookie
 tests/unit/             no database required
 tests/integration/      real PostgreSQL (DATABASE_URL_TEST)

@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { LogoutButton } from "@/components/logout-button";
+import { NavLinks } from "@/components/nav-links";
+import { ToastProvider } from "@/components/ui/toast";
 import { requireAdmin } from "@/server/auth/current-admin";
 
 /**
@@ -17,9 +19,6 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
   );
 }
 
-// Modules are added to the navigation as each one is implemented.
-const NAV_ITEMS = [{ href: "/", label: "Dashboard" }] as const;
-
 async function AuthenticatedShell({ children }: { children: React.ReactNode }) {
   const admin = await requireAdmin();
 
@@ -32,18 +31,7 @@ async function AuthenticatedShell({ children }: { children: React.ReactNode }) {
           </Link>
         </div>
         <nav aria-label="Main" className="px-2 pb-3 md:pb-0">
-          <ul className="flex gap-1 md:flex-col">
-            {NAV_ITEMS.map((item) => (
-              <li key={item.href}>
-                <Link
-                  href={item.href}
-                  className="block rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-                >
-                  {item.label}
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <NavLinks />
         </nav>
       </aside>
 
@@ -54,7 +42,9 @@ async function AuthenticatedShell({ children }: { children: React.ReactNode }) {
           </span>
           <LogoutButton />
         </header>
-        <main className="flex-1 px-4 py-6 sm:px-6">{children}</main>
+        <main className="flex-1 px-4 py-6 sm:px-6">
+          <ToastProvider>{children}</ToastProvider>
+        </main>
       </div>
     </div>
   );
