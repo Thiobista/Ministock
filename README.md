@@ -597,3 +597,5 @@ src/proxy.ts            navigation redirect for requests without a session cooki
 tests/unit/             no database required
 tests/integration/      real PostgreSQL (DATABASE_URL_TEST)
 ```
+#   M i n i s t o c k  
+ 
