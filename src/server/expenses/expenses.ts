@@ -77,7 +77,7 @@ export interface ExpenseCreateResult {
   replayed: boolean;
 }
 
-const select = {
+export const expenseSelect = {
   id: true,
   number: true,
   categoryId: true,
@@ -94,6 +94,8 @@ const select = {
   updatedBy: { select: { email: true } },
   voidedBy: { select: { email: true } },
 } satisfies Prisma.ExpenseSelect;
+
+const select = expenseSelect;
 
 const detailSelect = {
   ...select,
@@ -112,7 +114,7 @@ const detailSelect = {
   },
 } satisfies Prisma.ExpenseSelect;
 
-function toDto(row: Prisma.ExpenseGetPayload<{ select: typeof select }>): ExpenseDto {
+export function toExpenseDto(row: Prisma.ExpenseGetPayload<{ select: typeof expenseSelect }>): ExpenseDto {
   return {
     id: row.id,
     number: row.number,
@@ -136,7 +138,7 @@ function toDto(row: Prisma.ExpenseGetPayload<{ select: typeof select }>): Expens
 
 function toDetail(row: Prisma.ExpenseGetPayload<{ select: typeof detailSelect }>): ExpenseDetailDto {
   return {
-    ...toDto(row),
+    ...toExpenseDto(row),
     revisions: row.revisions.map((r) => ({
       id: r.id,
       categoryName: r.category.name,
@@ -183,7 +185,7 @@ export async function createExpense(input: ExpenseCreateInput, actorId: string):
         select,
       });
     });
-    return { expense: toDto(row), replayed: false };
+    return { expense: toExpenseDto(row), replayed: false };
   } catch (error) {
     if (isUniqueViolation(error, "Expense_clientRequestId_key")) {
       const winner = await findByRequestId(input.clientRequestId);
@@ -195,7 +197,7 @@ export async function createExpense(input: ExpenseCreateInput, actorId: string):
 
 async function findByRequestId(clientRequestId: string): Promise<ExpenseDto | null> {
   const row = await getDb().expense.findUnique({ where: { clientRequestId }, select });
-  return row ? toDto(row) : null;
+  return row ? toExpenseDto(row) : null;
 }
 
 export async function getExpense(id: string): Promise<ExpenseDetailDto> {
@@ -297,14 +299,24 @@ export async function voidExpense(id: string, reason: string, actorId: string): 
   return getExpense(id);
 }
 
-const ORDER_BY: Record<ExpenseListQuery["sort"], Prisma.ExpenseOrderByWithRelationInput[]> = {
+export const EXPENSE_ORDER_BY: Record<ExpenseListQuery["sort"], Prisma.ExpenseOrderByWithRelationInput[]> = {
   newest: [{ expenseDate: "desc" }, { number: "desc" }],
   oldest: [{ expenseDate: "asc" }, { number: "asc" }],
   amount_desc: [{ amount: "desc" }, { number: "desc" }],
   amount_asc: [{ amount: "asc" }, { number: "asc" }],
 };
 
-function listWhere(query: ExpenseListQuery): Prisma.ExpenseWhereInput {
+/** Filters shared by the expense history and the expense report. */
+export interface ExpenseFilters {
+  q?: string;
+  categoryId?: string;
+  paymentMethod?: PaymentMethod;
+  from?: string;
+  to?: string;
+  status: "all" | "recorded" | "voided";
+}
+
+export function expenseListWhere(query: ExpenseFilters): Prisma.ExpenseWhereInput {
   const expenseDate = dateRange(query.from, query.to);
   const reference = query.q ? parseReferenceNumber(EXPENSE_PREFIX, query.q) : null;
   return {
@@ -317,22 +329,23 @@ function listWhere(query: ExpenseListQuery): Prisma.ExpenseWhereInput {
         }
       : {}),
     ...(query.categoryId ? { categoryId: query.categoryId } : {}),
+    ...(query.paymentMethod ? { paymentMethod: query.paymentMethod } : {}),
     ...(expenseDate ? { expenseDate } : {}),
     ...(query.status === "recorded" ? { voidedAt: null } : query.status === "voided" ? { voidedAt: { not: null } } : {}),
   };
 }
 
 export async function listExpenses(query: ExpenseListQuery): Promise<ExpensePage> {
-  const where = listWhere(query);
+  const where = expenseListWhere(query);
   const db = getDb();
   const [rows, total, sums] = await Promise.all([
-    db.expense.findMany({ where, select, orderBy: ORDER_BY[query.sort], ...pageArgs(query.page, query.pageSize) }),
+    db.expense.findMany({ where, select, orderBy: EXPENSE_ORDER_BY[query.sort], ...pageArgs(query.page, query.pageSize) }),
     db.expense.count({ where }),
     // Voided expenses never count toward totals, whatever the status filter.
     db.expense.aggregate({ where: { AND: [where, { voidedAt: null }] }, _sum: { amount: true }, _count: { _all: true } }),
   ]);
   return {
-    ...toPage(rows.map(toDto), total, query.page, query.pageSize),
+    ...toPage(rows.map(toExpenseDto), total, query.page, query.pageSize),
     periodTotal: sums._sum.amount ? sums._sum.amount.toFixed(2) : "0.00",
     periodCount: sums._count._all,
   };
@@ -342,8 +355,8 @@ export async function getRecentExpenses(limit = 5): Promise<ExpenseDto[]> {
   const rows = await getDb().expense.findMany({
     where: { voidedAt: null },
     select,
-    orderBy: ORDER_BY.newest,
+    orderBy: EXPENSE_ORDER_BY.newest,
     take: limit,
   });
-  return rows.map(toDto);
+  return rows.map(toExpenseDto);
 }

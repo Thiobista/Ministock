@@ -62,3 +62,40 @@ export function formatBusinessDate(isoDate: string): string {
 export function businessMonthStart(isoDate: string): string {
   return `${isoDate.slice(0, 7)}-01`;
 }
+
+/** Calendar arithmetic on "YYYY-MM-DD" strings (no time zone involved): addDaysIso("2026-03-01", -1) → "2026-02-28". */
+export function addDaysIso(isoDate: string, days: number): string {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** ISO weekday of a calendar date: 1 = Monday … 7 = Sunday. */
+export function isoWeekday(isoDate: string): number {
+  const day = new Date(`${isoDate}T00:00:00Z`).getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+/** Addis Ababa's fixed UTC offset (no daylight saving), used for business-day boundaries. */
+export const BUSINESS_UTC_OFFSET = "+03:00";
+
+/** The instant a business day starts: "2026-03-01" → 2026-02-28T21:00:00.000Z. */
+export function businessDayStart(isoDate: string): Date {
+  return new Date(`${isoDate}T00:00:00${BUSINESS_UTC_OFFSET}`);
+}
+
+const timestampFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: BUSINESS_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Sortable Addis Ababa timestamp for exports: "2026-12-02 08:05". */
+export function formatBusinessTimestamp(date: Date): string {
+  const parts = Object.fromEntries(timestampFormatter.formatToParts(date).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}

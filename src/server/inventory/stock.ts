@@ -42,7 +42,7 @@ export interface StockMovementDto {
   createdAt: string;
 }
 
-const select = {
+export const movementSelect = {
   id: true,
   sequence: true,
   productId: true,
@@ -59,7 +59,9 @@ const select = {
   createdBy: { select: { email: true } },
 } satisfies Prisma.StockMovementSelect;
 
-function toDto(row: Prisma.StockMovementGetPayload<{ select: typeof select }>): StockMovementDto {
+const select = movementSelect;
+
+export function toMovementDto(row: Prisma.StockMovementGetPayload<{ select: typeof movementSelect }>): StockMovementDto {
   return {
     id: row.id,
     sequence: row.sequence,
@@ -154,7 +156,7 @@ export async function adjustStock(
         select,
       });
     });
-    return { movement: toDto(movement), replayed: false };
+    return { movement: toMovementDto(movement), replayed: false };
   } catch (error) {
     // Same request id submitted concurrently: the loser's whole transaction
     // (including its quantity update) rolled back; report the winner's result.
@@ -172,7 +174,7 @@ async function findReplay(productId: string, clientRequestId: string): Promise<A
   if (existing.productId !== productId) {
     throw conflict("REQUEST_ID_REUSED", "This request id was already used for a different product.");
   }
-  return { movement: toDto(existing), replayed: true };
+  return { movement: toMovementDto(existing), replayed: true };
 }
 
 /** Called when the guarded update matched no row; always throws a specific error. */
@@ -209,13 +211,13 @@ export async function listMovements(query: {
     db.stockMovement.findMany({ where, select, orderBy: { sequence: "desc" }, ...pageArgs(query.page, query.pageSize) }),
     db.stockMovement.count({ where }),
   ]);
-  return toPage(rows.map(toDto), total, query.page, query.pageSize);
+  return toPage(rows.map(toMovementDto), total, query.page, query.pageSize);
 }
 
 export async function getMovement(id: string): Promise<StockMovementDto> {
   const row = await getDb().stockMovement.findUnique({ where: { id }, select });
   if (!row) throw notFound("Stock movement");
-  return toDto(row);
+  return toMovementDto(row);
 }
 
 export interface LedgerDiscrepancy {

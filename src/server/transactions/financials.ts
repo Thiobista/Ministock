@@ -1,4 +1,5 @@
 import { businessMonthStart, businessToday } from "@/lib/dates";
+import type { DbClient } from "@/server/auth/session";
 import { getDb } from "@/server/db";
 import { listPurchases, type PurchaseSummaryDto } from "@/server/transactions/purchases";
 import { listSales, type SaleSummaryDto } from "@/server/transactions/sales";
@@ -47,9 +48,13 @@ export interface FinancialMetrics {
   allTime: FinancialTotals;
 }
 
-/** Totals for business dates in [from, to] (inclusive); null means unbounded. */
-export async function getFinancialTotals(from: string | null, to: string | null): Promise<FinancialTotals> {
-  const [row] = await getDb().$queryRaw<FinancialTotals[]>`
+/**
+ * Totals for business dates in [from, to] (inclusive); null means unbounded.
+ * The single source of these figures for the dashboard AND the profit & loss
+ * report (pass a transaction client to read inside a report snapshot).
+ */
+export async function getFinancialTotals(from: string | null, to: string | null, db: DbClient = getDb()): Promise<FinancialTotals> {
+  const [row] = await db.$queryRaw<FinancialTotals[]>`
     WITH sales AS (
       SELECT COALESCE(SUM(i."lineTotal"), 0) AS revenue,
              COALESCE(SUM(i."costTotal"), 0) AS cogs

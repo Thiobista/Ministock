@@ -44,3 +44,16 @@ export function jsonError(
 export function apiErrorResponse(error: ApiError): Response {
   return jsonError(error.status, error.code, error.message, { details: error.details, headers: error.headers });
 }
+
+/** A CSV download. The file name is restricted to safe ASCII characters. */
+export function csvResponse(filename: string, body: string): Response {
+  const safeName = filename.replace(/[^A-Za-z0-9._-]/g, "_");
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${safeName}"`,
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
